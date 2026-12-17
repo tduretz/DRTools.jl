@@ -42,7 +42,8 @@ ml_stokes(n) = (s = setup_stokes2D(n; comp=false); s[3][1] .= [sin(3i / n) * cos
             pb = ntuple(d -> zeros(ntuple(q -> q <= d ? nf[q] : nc[q], N)...), N - 1)
             rb = ntuple(d -> zeros(ntuple(q -> q <= d ? nc[q] : nf[q], N)...), N - 1)
             MLT.prolong_field!(Pc, c, pb, codes); MLT.restrict_field!(Rf, f, rb, codes)
-            @test dot(f, Pc) ≈ 2^N * dot(Rf, c) rtol = 1e-12
+            # tolerance from the norms: the inner products of random fields may cancel (a relative test then fails)
+            @test dot(f, Pc) ≈ 2^N * dot(Rf, c) atol = 1e-12 * norm(f) * norm(Pc)
         end
         # linear functions are interpolated exactly in the interior (faces, nodes)
         c = collect(1.0:7.0); f = zeros(15); MLT.prolong_field!(f, c, (), (1,)); @test f[2:14] ≈ collect(1.0:0.5:7.0)
