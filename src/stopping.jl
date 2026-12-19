@@ -1,9 +1,9 @@
 # Stopping criteria: relative and absolute residual measures, error estimates, combined per field.
 
-const STOP_MEASURES = (:rel, :abs, :est, :rate)
+const STOP_MEASURES = (:rel, :abs, :est, :rate, :roundoff)
 
 """
-    sc = StoppingCriterion(; rtol=1e-6, atol=rtol, measures=(:rel, :abs), scale=1.0, window=10)
+    sc = StoppingCriterion(; rtol=1e-6, atol=rtol, measures=(:rel, :abs), scale=1.0, window=10, roundoff=100)
 
 Stopping test of an iterative solve, from the residual `R` (an array or a tuple of arrays, one per field). For each
 field `i`, the selected measures are:
@@ -34,8 +34,15 @@ field `i`, the selected measures are:
   never stops the solve. Meant for single linear(ised) solves: across Powell-Hestenes updates or changes of a
   plastic state, the observed rate is faster than that of the remaining error and the solve can stop early.
 
+- `:roundoff`: the residual has reached the round-off level of its evaluation, `‖Rᵢ‖ / (eps ‖Gᵢ‖)`, where
+  `G_k = Σⱼ |A_kj| |xⱼ|` bounds the round-off of row `k` (rows of field `i`). It requires `G` in
+  [`residual_error!`](@ref), e.g. the row sums of [`probe!`](@ref) with `scale` a magnitude of each field
+  (`scale = map(c -> maximum(abs, c), x)`). Combined with the other measures it stops a solve whose residual can no
+  longer decrease, e.g. a stiff elastic field after a complete stress drop, where `rtol ‖R⁰‖` and `atol` fall below
+  the round-off of `A x`. Tolerance: `roundoff` (a multiple of this level, default 100).
+
 Tolerances: `rtol` for the residual reduction `:rel`, `atol` for `:abs`, `:est` and `:rate` (estimates of the relative
-error of the solution). A tolerance of `0` switches its measures off (never met). Each measure is divided by its tolerance,
+error of the solution), `roundoff` for `:roundoff`. A tolerance of `0` switches its measures off (never met). Each measure is divided by its tolerance,
 and the error is the maximum over the fields of the minimum over the measures,
 
     err = maxᵢ minₘ mᵢ/tolₘ,     converged when err ≤ 1,
@@ -54,7 +61,7 @@ state).
     solution (time steps, outer iterations).
 
 Values after [`residual_error!`](@ref): `sc.err` (relative to the tolerances), `sc.converged`, and per field
-`sc.rel`, `sc.abs`, `sc.est`, `sc.rate` (vectors, `Inf` for unselected measures).
+`sc.rel`, `sc.abs`, `sc.est`, `sc.rate`, `sc.roff` (vectors, `Inf` for unselected measures).
 """
 mutable struct StoppingCriterion
     rtol::Float64
@@ -66,6 +73,8 @@ mutable struct StoppingCriterion
     abs::Vector{Float64}
     est::Vector{Float64}
     rate::Vector{Float64}
+    roff::Vector{Float64}       # :roundoff: ‖Rᵢ‖/(eps ‖Gᵢ‖)
+    rofftol::Float64
     window::Int                 # :rate: checks per window
     nchk::Int                   # checks since the start of the window
     xold::Vector{Any}           # :rate: unknowns at the start of the window (empty: no window)
@@ -73,18 +82,19 @@ mutable struct StoppingCriterion
     err::Float64
     converged::Bool
 end
-function StoppingCriterion(; rtol=1e-6, atol=rtol, measures=(:rel, :abs), scale=1.0, window=10)
+function StoppingCriterion(; rtol=1e-6, atol=rtol, measures=(:rel, :abs), scale=1.0, window=10, roundoff=100)
     (rtol >= 0 && atol >= 0) || throw(ArgumentError("rtol = $rtol, atol = $atol: tolerances ≥ 0"))
+    roundoff >= 0 || throw(ArgumentError("roundoff = $roundoff: roundoff ≥ 0"))
     ms = measures isa Symbol ? (measures,) : Tuple(measures)
     isempty(ms) && throw(ArgumentError("measures: at least one of $STOP_MEASURES"))
     all(in(STOP_MEASURES), ms) || throw(ArgumentError("measures = $ms: a subset of $STOP_MEASURES"))
     sc = scale isa Number ? Float64(scale) : Float64.(collect(scale))
     all(>(0), sc) || throw(ArgumentError("scale = $scale: scale > 0"))
-    any(m -> (m == :rel ? rtol : atol) > 0, ms) ||
+    any(m -> (m == :rel ? rtol : m == :roundoff ? roundoff : atol) > 0, ms) ||
         throw(ArgumentError("rtol = $rtol, atol = $atol: all selected measures switched off"))
     window >= 1 || throw(ArgumentError("window = $window: window ≥ 1"))
     return StoppingCriterion(Float64(rtol), Float64(atol), ms, sc, Float64[], Float64[], Float64[], Float64[],
-                             Float64[], Int(window), 0, Any[], Float64[], Inf, false)
+                             Float64[], Float64[], Float64(roundoff), Int(window), 0, Any[], Float64[], Inf, false)
 end
 
 nfields_check(sc::StoppingCriterion, n) =
@@ -131,23 +141,24 @@ e.g. a Powell-Hestenes pressure update, where the residual jumps.
 reset_window!(sc::StoppingCriterion) = (empty!(sc.xold); empty!(sc.nRold); sc.nchk = 0; fill!(sc.rate, Inf); sc)
 
 """
-    err = residual_error!(sc::StoppingCriterion, R; mask=nothing, x=nothing, P=nothing, λmin=nothing)
+    err = residual_error!(sc::StoppingCriterion, R; mask=nothing, x=nothing, P=nothing, λmin=nothing, G=nothing)
 
 Error of the residual `R` (array or tuple of arrays) for the stopping test `sc` (see [`StoppingCriterion`](@ref)):
 `maxᵢ minₘ mᵢ/tolₘ` over the fields `i` and the selected measures `m`. Sets `sc.err`, `sc.converged = err ≤ 1` and
 the per-field measures. If no reference is set, the norms of `R` become the reference. The measure `:est` needs the
-unknowns `x` and the preconditioner `P` (same structure as `R`) and `λmin`; the measure `:rate` needs `x`. `mask`: entries that are not unknowns
+unknowns `x` and the preconditioner `P` (same structure as `R`) and `λmin`; the measure `:rate` needs `x`; the measure
+`:roundoff` needs `G` (same structure as `R`, the round-off level of each row, see [`StoppingCriterion`](@ref)). `mask`: entries that are not unknowns
 (nonzero = unknown) are excluded from norms and counts.
 """
-function residual_error!(sc::StoppingCriterion, R; mask=nothing, x=nothing, P=nothing, λmin=nothing)
+function residual_error!(sc::StoppingCriterion, R; mask=nothing, x=nothing, P=nothing, λmin=nothing, G=nothing)
     Rs = comps(R); ms = masks(mask, Rs); n = length(Rs)
     nfields_check(sc, n)
     nR = collect(Float64, map((m, c) -> sqrt(_mapsum(abs2, m, c)), ms, Rs))
     isempty(sc.ref) && (sc.ref = copy(nR))
     length(sc.ref) == n || throw(ArgumentError("reference has $(length(sc.ref)) norms for $n fields"))
     N  = collect(Float64, map((m, c) -> m === nothing ? length(c) : count(!iszero, m), ms, Rs))
-    resize!(sc.rel, n); resize!(sc.abs, n); resize!(sc.est, n)
-    fill!(sc.rel, Inf); fill!(sc.abs, Inf); fill!(sc.est, Inf)
+    resize!(sc.rel, n); resize!(sc.abs, n); resize!(sc.est, n); resize!(sc.roff, n)
+    fill!(sc.rel, Inf); fill!(sc.abs, Inf); fill!(sc.est, Inf); fill!(sc.roff, Inf)
     if :rel in sc.measures
         for i in 1:n
             sc.rel[i] = sc.ref[i] > 0 ? nR[i] / sc.ref[i] : (nR[i] == 0 ? 0.0 : Inf)
@@ -176,6 +187,15 @@ function residual_error!(sc::StoppingCriterion, R; mask=nothing, x=nothing, P=no
             end
         end
     end
+    if :roundoff in sc.measures
+        G === nothing && throw(ArgumentError("measure :roundoff: give G (round-off level of each row)"))
+        Gs = comps(G); check_fields(Rs, Gs)
+        ϵ  = Float64(eps(realtype(Rs)))
+        nG = map((m, c) -> sqrt(_mapsum(abs2, m, c)), ms, Gs)
+        for i in 1:n
+            sc.roff[i] = nR[i] == 0 ? 0.0 : nG[i] > 0 ? nR[i] / (ϵ * nG[i]) : Inf
+        end
+    end
     err = 0.0
     for i in 1:n
         e = Inf
@@ -183,6 +203,7 @@ function residual_error!(sc::StoppingCriterion, R; mask=nothing, x=nothing, P=no
         :abs in sc.measures && (e = min(e, tolratio(sc.abs[i], sc.atol)))
         :est in sc.measures && (e = min(e, tolratio(sc.est[i], sc.atol)))
         :rate in sc.measures && (e = min(e, tolratio(sc.rate[i], sc.atol)))
+        :roundoff in sc.measures && (e = min(e, tolratio(sc.roff[i], sc.rofftol)))
         err = max(err, e)
     end
     sc.err = err

@@ -57,6 +57,22 @@ function _maxratio_cpu(G, D)
     return r
 end
 
+# scaled Gershgorin ratios (scale s per field or per entry, s ≠ 0): max |g|/(|d| s), and max |g|/s (no preconditioning)
+_maxratio(G::AbstractArray, D::AbstractArray, s::Number) = _maxratio(G, D) / s
+_maxratio(G::AbstractArray, D::AbstractArray, s::AbstractArray) =
+    isgpu(G) ? mapreduce((g, d, σ) -> iszero(d) ? zero(g) : g / (abs(d) * σ), max, G, D, s)::_ratiotype(G, D) :
+               _maxratio_cpu(G, D, s)
+function _maxratio_cpu(G, D, s)
+    r = zero(eltype(G))
+    @inbounds for I in eachindex(G, D, s)
+        d = D[I]
+        iszero(d) || (r = max(r, G[I] / (abs(d) * s[I])))
+    end
+    return r
+end
+_maxscaled(G::AbstractArray, s::Number) = mapreduce(identity, max, G) / s
+_maxscaled(G::AbstractArray, s::AbstractArray) = mapreduce((g, σ) -> g / σ, max, G, s)
+
 "Σ over the entries of f(x₁[I], x₂[I], ...), the entries with m[I] == 0 skipped (m = nothing: none)."
 _mapsum(f::F, m, xs::Vararg{AbstractArray,N}) where {F,N} =
     isgpu(first(xs)) ? _mapsum_gpu(f, m, xs...) : _mapsum_cpu(f, m, xs...)
@@ -89,30 +105,35 @@ synchronize(t::Tuple) = KA.synchronize(KA.get_backend(first(t)))
 "Common real type of the components."
 realtype(t::Tuple) = promote_type(map(c -> real(eltype(c)), t)...)
 
+# Size checks of the fields. Called in the iteration loops (e.g. patch_solve! in every smoothing step), so the passing
+# path compares tuples of sizes, with no closure: a do-block capturing the message strings allocates on Julia 1.10. The
+# messages are built only on failure (@noinline).
+@noinline size_mismatch(msg, a, b) = throw(DimensionMismatch("$msg $(map(size, a)) ≠ $(map(size, b))"))
+sizes(t::Tuple) = map(size, t)
+msizes(ms::Tuple, xs::Tuple) = map((m, x) -> m === nothing ? size(x) : size(m), ms, xs)   # `nothing`: no mask to check
+
 function check_fields(R::Tuple, x::Tuple)
     length(R) == length(x) || throw(ArgumentError("R has $(length(R)) components, x has $(length(x))"))
-    tforeach(R, x) do Rc, xc
-        size(Rc) == size(xc) || throw(DimensionMismatch("size(R) = $(size(Rc)) ≠ size(x) = $(size(xc))"))
-    end
+    sizes(R) == sizes(x) || size_mismatch("sizes of R and x:", R, x)
+    return nothing
 end
 
 "Fields `a` have the structure of the fields `b`: same number of components, same sizes."
 function check_same(a::Tuple, b::Tuple, what)
     length(a) == length(b) || throw(ArgumentError("$what: $(length(a)) components, expected $(length(b))"))
-    tforeach(a, b) do ac, bc
-        size(ac) == size(bc) || throw(DimensionMismatch("$what: size $(size(ac)) ≠ field size $(size(bc))"))
-    end
+    sizes(a) == sizes(b) || size_mismatch("$what: sizes, field sizes:", a, b)
+    return nothing
 end
 "Mask components (or `nothing`) have the sizes of the fields."
-check_masks(ms::Tuple, xs::Tuple) = tforeach(ms, xs) do mc, xc
-    mc === nothing || size(mc) == size(xc) ||
-        throw(DimensionMismatch("mask: size $(size(mc)) ≠ field size $(size(xc))"))
+function check_masks(ms::Tuple, xs::Tuple)
+    msizes(ms, xs) == sizes(xs) ||
+        throw(DimensionMismatch("mask: sizes $(map(m -> m === nothing ? nothing : size(m), ms)) ≠ field sizes $(sizes(xs))"))
+    return nothing
 end
 
 "Workspace fields `ws` match the fields `t` (component sizes)."
 function check_workspace(ws::Tuple, t::Tuple, name)
     length(ws) == length(t) || throw(ArgumentError("$name: workspace for $(length(ws)) fields, got $(length(t))"))
-    tforeach(ws, t) do w, c
-        size(w) == size(c) || throw(DimensionMismatch("$name: workspace size $(size(w)) ≠ field size $(size(c))"))
-    end
+    sizes(ws) == sizes(t) || size_mismatch("$name: workspace sizes, field sizes:", ws, t)
+    return nothing
 end

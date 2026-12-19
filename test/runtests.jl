@@ -18,4 +18,5 @@ include("fd_prototypes.jl")          # residuals of the DR prototypes (GMD 2026)
     include("test_nonlinear.jl")     # relaxation of nonlinear quantities
     include("test_extrapolation.jl")    # initial guesses across time steps (Lagrange extrapolation, SHARP test)
     include("test_stopping.jl")      # stopping criteria: relative, absolute (RMS, scaled), error estimate
+    include("test_scales.jl")        # fields in different units: h per field, scaled Gershgorin, round-off measure
 end

@@ -149,10 +149,28 @@ at every resolution. Since the first measure met stops the solve, the default in
 initial residual is concentrated (boundary values on a zero guess): lower `rtol` or use `measures = :abs` there.
 
 
+`measures=:roundoff` (with `residual_error!(sc, R; G)`, `G` the round-off level of each row) stops a field whose
+residual cannot decrease further in floating point.
+
 `measures=:rate` estimates the error from the observed convergence rate over a window of checks,
 `rms(x - x_old) ρ/(1 - ρ)/rms(x)` with `ρ = ‖R‖/‖R_old‖` (`residual_error!(sc, R; x)`): no λmin and no scale, so it
 also serves AR-DR. It is meant for single linear(ised) solves, combined with `:rel` or `:abs`: across
 Powell-Hestenes updates (VEVP shear bands) it can stop early.
+
+## Fields in different units
+
+```julia
+g = λmax_gershgorin(residual!, R, (Vx, Ω), args...; base=:zero, scale=(1.0, 1 ./ Δy))   # balanced bound
+gershgorin_rows(g; scale=(1.0, 1 ./ Δy))                                                 # rows that set it
+pc = diagonal_preconditioner(residual!, R, (V, T), args...; h=(1e-6Vc, 1e-3Tc))          # probing step per field
+```
+
+The Gershgorin bound depends on the relative units of coupled fields; `scale` (one magnitude per field or per
+entry) gives the bound of the similar operator `S⁻¹D⁻¹AS`, with the same eigenvalues: for a Cosserat rotation rate
+`Ω ~ ∂V/∂y`, `s_Ω = s_V/Δy` lowers it from 947 to 4.4 on a 1D shear zone. With `scale` the field magnitudes, the
+row sums `G ≈ Σⱼ|Aᵢⱼ||xⱼ|` give the round-off level of each row for the stopping measure `:roundoff`
+(`residual_error!(sc, R; G)`). The user guide lists pitfalls of multiphysics DR solvers (ghost cells as unknowns,
+strongly coupled equations in one block, kinks, momentum across solves).
 
 ## Functions
 

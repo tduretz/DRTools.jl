@@ -13,7 +13,8 @@ included.
 
 - [`probe`](@ref): diagonal and absolute row sums of the Jacobian by colour probing
 - [`diagonal_preconditioner`](@ref): Jacobi preconditioner |diag(A)| by (cheaper) colour probing
-- [`λmax_gershgorin`](@ref): Gershgorin bound of λmax of D⁻¹A from probing
+- [`λmax_gershgorin`](@ref): Gershgorin bound of λmax of D⁻¹A from probing (optionally balanced by a scale per field),
+  [`gershgorin_rows`](@ref): the rows that set it
 - [`λmax_lanczos`](@ref): λmax of D⁻¹A by Lanczos iterations (matrix-free, symmetric operators)
 - [`fsai_preconditioner`](@ref): factorised sparse approximate inverse `M = GᵀG` (closed form on the same-field
   pattern, from one colour probing), a drop-in for the Jacobi preconditioner in [`dr_update!`](@ref),
@@ -62,7 +63,7 @@ include("nonlinear.jl")
 include("stopping.jl")
 include("extrapolation.jl")
 
-export probe, diagonal_preconditioner, λmax_gershgorin, λmax_lanczos
+export probe, diagonal_preconditioner, λmax_gershgorin, λmax_lanczos, gershgorin_rows
 export ProbeWorkspace, LanczosWorkspace, probe!, diagonal_preconditioner!, λmax_gershgorin!, λmax_lanczos!
 export DRParams, set_λmax!, set_λmin!, invalidate!, reset_ardr!, update_dr_parameters!, dr_update!
 export FSAIPreconditioner, fsai_preconditioner!, fsai_preconditioner, fsai_mul!, reset_momentum!
