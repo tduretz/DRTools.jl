@@ -57,6 +57,22 @@ function _maxratio_cpu(G, D)
     return r
 end
 
+# scaled Gershgorin ratios (scale s per field or per entry, s ≠ 0): max |g|/(|d| s), and max |g|/s (no preconditioning)
+_maxratio(G::AbstractArray, D::AbstractArray, s::Number) = _maxratio(G, D) / s
+_maxratio(G::AbstractArray, D::AbstractArray, s::AbstractArray) =
+    isgpu(G) ? mapreduce((g, d, σ) -> iszero(d) ? zero(g) : g / (abs(d) * σ), max, G, D, s)::_ratiotype(G, D) :
+               _maxratio_cpu(G, D, s)
+function _maxratio_cpu(G, D, s)
+    r = zero(eltype(G))
+    @inbounds for I in eachindex(G, D, s)
+        d = D[I]
+        iszero(d) || (r = max(r, G[I] / (abs(d) * s[I])))
+    end
+    return r
+end
+_maxscaled(G::AbstractArray, s::Number) = mapreduce(identity, max, G) / s
+_maxscaled(G::AbstractArray, s::AbstractArray) = mapreduce((g, σ) -> g / σ, max, G, s)
+
 "Σ over the entries of f(x₁[I], x₂[I], ...), the entries with m[I] == 0 skipped (m = nothing: none)."
 _mapsum(f::F, m, xs::Vararg{AbstractArray,N}) where {F,N} =
     isgpu(first(xs)) ? _mapsum_gpu(f, m, xs...) : _mapsum_cpu(f, m, xs...)

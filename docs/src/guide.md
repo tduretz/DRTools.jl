@@ -69,6 +69,48 @@ be given per direction, for example `period = (3, 5)`. Typical values:
     exact λmax of 2.37, which would make DR unstable. The only built-in check is on the sign: a diagonal with both
     signs raises an error. If in doubt, increase the period, or compare two periods once.
 
+## Coupled fields in different units
+
+Multiphysics blocks couple unknowns of different units and sizes: velocity and temperature, velocity and a
+rotation rate, velocity and pressure. Three keywords and one diagnostic address this.
+
+- **Probing step per field.** For a residual linearised at `base = :current`, the step `h` must be small compared
+  with each field: `h = (1e-6Vc, 1e-3Tc)` (one value per field). An affine block (frozen coefficients) can instead be
+  probed at `base = :zero` with any step.
+- **Balanced Gershgorin bound.** The bound `max_i Σ_j |A_ij| / |A_ii|` depends on the units of the coupled fields
+  (it is not invariant under a change of variables, the eigenvalues are). `scale` gives one magnitude per field (a
+  number) or per entry (an array), and the bound becomes that of the similar operator `S⁻¹D⁻¹AS`,
+  `max_i Σ_j |A_ij| s_j / (|A_ii| s_i)`: same eigenvalues, a tighter bound. Choose `s` as the natural magnitude of
+  each unknown relative to the others: a Cosserat rotation rate `Ω ~ ∂V/∂y` takes `s_Ω = s_V/Δy` (per cell on a
+  graded grid). On a 1D Cosserat shear zone this lowers the bound from 947 to 4.4, a DR step 15 times larger.
+
+  ```julia
+  g = λmax_gershgorin!(ws, residual!, R, (Vx, Ω), args...; base=:zero, scale=(1.0, 1 ./ Δyc))
+  gershgorin_rows(g; scale=(1.0, 1 ./ Δyc))   # (field, index, ratio) of the rows that set the bound
+  ```
+- **Round-off level.** With `scale` the magnitude of each field (`map(c -> maximum(abs, c), x)`), the row sums of
+  [`probe!`](@ref) estimate `Σ_j |A_ij||x_j|`, the round-off level of each row, for the stopping measure
+  `:roundoff` (section Stopping criteria below).
+
+### Pitfalls of multiphysics DR solvers
+
+- **Ghost cells are not unknowns.** Set them in the residual from the boundary conditions (padded arrays, see
+  [Ghost cells and padded arrays](@ref)) rather than solving for them with boundary-condition rows. A Dirichlet row
+  `u₁ + u₂ = 0` next to an interior row couples them with opposite signs: the operator becomes non-normal (complex
+  eigenvalues) and AR-DR can diverge although the Gershgorin bound is 2. Robin conditions (springs, absorbing
+  boundaries) are eliminated the same way, with the coefficients of the current iterate.
+- **Relax strongly coupled equations as separate blocks.** If one equation depends much more strongly on another
+  field than on its own unknown (an energy equation on the velocity through the work and shear-heating terms), a
+  joint Gershgorin bound is useless (≈ 10¹⁹ in the shear-zone example). Relax the fields as blocks, each with its
+  own mask, preconditioner and [`DRParams`](@ref), the other block frozen while probing.
+- **Kinks.** At a kink of a constitutive law (latent heat at the solidus and liquidus, a yield stress, a lower bound
+  of a state variable) the diagonal probed on one side underestimates the stiffness on the other, and DR can enter a
+  limit cycle across the kink. Probe a linearisation with the largest slope within a window around the current
+  state (as the reverse look-up slope of the eclogitisation example of AutoTuningGMD).
+- **A new solve, a new momentum.** Call [`reset_ardr!`](@ref) (AR-DR) and zero `∂u∂τ` at the start of every solve
+  (time step, retry with a smaller step): otherwise the momentum of the previous solve carries over, and a run
+  restarted from a checkpoint does not reproduce the original one.
+
 ## Backends and precision
 
 There is no global setting. The backend comes from the arrays (`KernelAbstractions.get_backend(x)`) and the
@@ -572,6 +614,11 @@ end
     1e-4 (100 cells) to 1e-2 (1600 cells), see [Validation](validation.md). For such problems, lower `rtol` (e.g.
     `rtol = 1e-12`, the scaled absolute test then decides), use `measures = :abs` with a characteristic `scale`, or
     take the reference at a previous solution (time steps, outer iterations), as above.
+- **Round-off.** `measures = (:rel, :abs, :roundoff)` with `residual_error!(sc, R; G)` also stops a field whose
+  residual has reached the round-off level of its evaluation, `‖R‖ ≤ roundoff · eps · ‖G‖`, `G_i = Σ_j |A_ij||x_j|`
+  (row sums of a probe with `scale` the field magnitudes, see [Coupled fields in different units](@ref)). It
+  prevents stalled solves when `rtol ‖R⁰‖` and `atol` ask for more than floating point can give, e.g. a stiff elastic
+  field after a complete stress drop.
 - **RMS norm.** `rms(R) = ‖R‖/√N` does not grow with the number of unknowns `N`: the same tolerance gives the same
   accuracy at every resolution, while the plain 2-norm becomes stricter with refinement (and eventually unreachable
   in floating point).

@@ -16,6 +16,7 @@ probe
 probe!
 λmax_gershgorin
 λmax_gershgorin!
+gershgorin_rows
 λmax_lanczos
 λmax_lanczos!
 ```

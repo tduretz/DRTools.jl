@@ -13,6 +13,13 @@
     @inbounds x[I] = isunknown(mask, I) ? x0[I] + h : x0[I]
 end
 
+"x = x0 + h σ on the unknowns, σ the scale of the entry (a number per field or an array; a zero number perturbs by h)."
+@inline function perturb_at!(I, x, x0, mask, h, sc)
+    @inbounds x[I] = isunknown(mask, I) ? x0[I] + h * scale_at(sc, I) : x0[I]
+end
+@inline scale_at(sc::Number, I) = iszero(sc) ? one(sc) : sc
+@inline scale_at(sc::AbstractArray, I) = @inbounds sc[I]
+
 "x = x0."
 @inline restore_at!(I, x, x0) = (@inbounds x[I] = x0[I]; nothing)
 
@@ -20,6 +27,13 @@ end
 @inline function diagonal_at!(I, D, R, R0, mask, ih)
     @inbounds if isunknown(mask, I)
         D[I] = (R[I] - R0[I]) * ih
+    end
+end
+
+"D[I] = (R[I] - R0[I]) / (h σ[I]) on the unknowns (scaled perturbation, see the method with `sc` of `perturb_at!`)."
+@inline function diagonal_at!(I, D, R, R0, mask, ih, sc)
+    @inbounds if isunknown(mask, I)
+        D[I] = (R[I] - R0[I]) * ih / scale_at(sc, I)
     end
 end
 
